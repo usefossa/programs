@@ -10,7 +10,7 @@ type Artifact = { filename: string; bytes: number; sha256: string };
 type Recipe = {
   programId: string; genesisHash: string;
   source: { repository: string; commit: string; manifest: string; lockfile: string; lockfileSha256: string };
-  build: { solanaVersion: string; platformToolsVersion: string; architecture: string };
+  build: { cargoBuildSbfVersion: string; platformToolsVersion: string; architecture: string };
   artifact: Artifact;
 };
 
@@ -52,7 +52,7 @@ export async function verifyDex(rpcUrl: string) {
   const scratch = mkdtempSync(join(tmpdir(), "fossa-dex-verify-"));
   try {
     const version = await run(["cargo", "build-sbf", "--version"], scratch);
-    if (!version.split("\n").includes(`solana-cargo-build-sbf ${recipe.build.solanaVersion}`)) throw Error(`Install Solana CLI ${recipe.build.solanaVersion} to reproduce this deployment.`);
+    if (!version.split("\n").includes(`cargo-build-sbf ${recipe.build.cargoBuildSbfVersion}`)) throw Error(`Install cargo-build-sbf ${recipe.build.cargoBuildSbfVersion} to reproduce this deployment.`);
     console.error(`building deployed source ${recipe.source.commit}`);
     await run(["git", "init", "--quiet"], scratch);
     await run(["git", "fetch", "--quiet", "--depth=1", "--no-tags", recipe.source.repository, recipe.source.commit], scratch);

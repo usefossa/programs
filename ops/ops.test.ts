@@ -148,10 +148,12 @@ test.each([false, true])("upgrade fee reserve scales with artifact upload and se
 
 test("ELF validation checks complete headers, tables, segments, sections, and SBF entry point", () => {
   validateElf(elf());
+  validateElf(elf({ header: { flags: 3, machine: 247 } }));
   for (const bytes of [4, 63, 119, 127, 255]) expect(() => validateElf(elf().subarray(0, bytes))).toThrow("ELF");
   const invalid = [
     elf({ header: { ident: { ...ELF_IDENT, class: 1 } } }),
     elf({ header: { machine: 62 } }),
+    elf({ header: { flags: 3, machine: 263 } }),
     elf({ header: { programOffset: 0xffff_ffff_ffff_ffffn } }),
     elf({ header: { programCount: 0xffff } }),
     elf({ header: { sectionNames: 2 } }),
