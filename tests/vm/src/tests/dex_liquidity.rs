@@ -78,6 +78,51 @@ fn snapshot(svm: &LiteSVM, addresses: &[Address]) -> Vec<solana_account::Account
 }
 
 #[test]
+#[ignore = "requires FOSSA_LEGACY_DEX_SBF"]
+fn funded_prior_program_pool_redeems_in_full_after_upgrade() {
+    let previous = std::env::var_os("FOSSA_LEGACY_DEX_SBF").unwrap();
+    let mut f = setup_dex();
+    f.svm
+        .add_program_from_file(fossa_dex::ID, previous)
+        .unwrap();
+    let p = direct_pool(&mut f, 40_000, 90_000);
+    let swap = p.swap(&f, 1_000, 1, false);
+    send(&mut f.svm, &[swap], &f.payer, &[]).unwrap();
+    let state: state_types::Pool = account(&f.svm, p.pool);
+    let reserves = [state.reserve_a.get(), state.reserve_b.get()];
+    let shares = token_account(&f.svm, p.user_lp.pubkey()).amount;
+    let accounts = [p.pool, p.vault_a, p.vault_b, p.lp_mint, p.user_lp.pubkey()];
+    let before = snapshot(&f.svm, &accounts);
+    let user_a = token_account(&f.svm, p.source_a).amount;
+    let user_b = token_account(&f.svm, p.source_b).amount;
+    assert!(state.protocol_b.get() > 0 && shares > 0);
+
+    f.svm
+        .add_program_from_file(fossa_dex::ID, program_path("fossa_dex.so"))
+        .unwrap();
+    assert_eq!(snapshot(&f.svm, &accounts), before);
+    assert_fee_compatibility(&mut f, p.pool, 0);
+    let redeem = liquidity(p.liquidity(&f), shares, reserves, true);
+    send(&mut f.svm, &[redeem], &f.payer, &[]).unwrap();
+    assert_eq!(
+        token_account(&f.svm, p.source_a).amount - user_a,
+        reserves[0]
+    );
+    assert_eq!(
+        token_account(&f.svm, p.source_b).amount - user_b,
+        reserves[1]
+    );
+    assert_eq!(token_account(&f.svm, p.user_lp.pubkey()).amount, 0);
+    let after: state_types::Pool = account(&f.svm, p.pool);
+    assert_eq!((after.reserve_a.get(), after.reserve_b.get()), (0, 0));
+    assert_eq!(after.protocol_b.get(), state.protocol_b.get());
+    assert_eq!(
+        token_account(&f.svm, p.vault_b).amount,
+        state.protocol_b.get()
+    );
+}
+
+#[test]
 fn external_lp_burn_allows_unrelated_depositor_without_capturing_orphan_reserves() {
     let mut f = setup_dex();
     let p = direct_pool(&mut f, 100, 100);

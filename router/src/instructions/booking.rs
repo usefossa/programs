@@ -90,6 +90,7 @@ pub(crate) fn reserve(
     let capacity = capacity(&mut accounts.capacity, chosen.slot)?;
     capacity.active = inc(capacity.active.get())?.into();
     accounts.user.free = sub(accounts.user.free.get(), chosen.reserve)?.into();
+    accounts.user.vault_sync_ready_day = 0.into();
     if generation > 0 {
         accounts.user.generation = generation.into();
     }
@@ -99,7 +100,10 @@ pub(crate) fn reserve(
                 .max_output
                 .div_ceil(u32::from(terms.speed.get().max(1))),
         );
-    require(claim_seconds <= 86_400, crate::RouterError::InvalidArgument)?;
+    require(
+        claim_seconds <= crate::MAX_CLAIM_SECONDS,
+        crate::RouterError::InvalidArgument,
+    )?;
     let claim_end = Clock::get()?
         .unix_timestamp
         .checked_add(claim_seconds)
@@ -377,7 +381,9 @@ fn release_core(
         )?;
     }
     super::scoped::settle(capacity_book, wallet_bookings, model, booking)?;
-    user_state.free = add(user_state.free.get(), booking.reserve.get())?.into();
+    if !super::user::already_refunded(user_state, booking.claim_end.get()) {
+        user_state.free = add(user_state.free.get(), booking.reserve.get())?.into();
+    }
     booking.status = if generation == 0 {
         3
     } else {

@@ -12,6 +12,9 @@ use anchor_spl::{
     },
 };
 
+const ROUTER_PROGRAM: Address =
+    anchor_lang::address!("routeppVPc5WdqJ2s4foU8QMFYVfQ3HjmucMycBED41");
+
 #[derive(Clone, Copy, Default)]
 pub struct Mint {
     pub decimals: u8,
@@ -116,6 +119,55 @@ pub fn curve_mint(
     Ok(())
 }
 
+pub(crate) fn authorize_curve_creator(
+    mint: &InterfaceAccount<SplMint>,
+    payer: &Address,
+    authority: &Address,
+) -> Result<()> {
+    use anchor_spl::token_interface::spl_token_2022::instruction::{
+        AuthorityType, TokenInstruction,
+    };
+
+    if mint.account().is_signer() {
+        return Ok(());
+    }
+    // the wallet planner hands mint authority to this pair immediately before launch.
+    let handoff = solana_instruction::syscalls::get_processed_sibling_instruction(0)
+        .ok_or(crate::DexError::Unauthorized)?;
+    check(
+        handoff.program_id.to_bytes() == mint.account().owner().to_bytes()
+            && matches!(handoff.accounts.as_slice(), [token, owner]
+                if token.pubkey.to_bytes() == mint.address().to_bytes()
+                    && owner.pubkey.to_bytes() == payer.to_bytes() && owner.is_signer)
+            && matches!(TokenInstruction::unpack(&handoff.data),
+                Ok(TokenInstruction::SetAuthority { authority_type: AuthorityType::MintTokens, new_authority })
+                    if new_authority == Some(authority.to_bytes().into()).into()),
+        crate::DexError::Unauthorized,
+    )
+}
+
+pub(crate) fn validate_base_fee(
+    mint: &Address,
+    config: &TransferFeeConfig,
+    epoch: u64,
+) -> Result<()> {
+    let group = &config.transfer_fee_config_authority;
+    if anchor_spl::extensions::is_some_address(group) {
+        // only the router can create this group's reserve mint at its canonical PDA.
+        let (reserve_mint, _) =
+            Address::find_program_address(&[b"reserve_mint", group.as_ref()], &ROUTER_PROGRAM);
+        return check(mint == &reserve_mint, crate::DexError::InvalidAccount);
+    }
+    let newer = &config.newer_transfer_fee;
+    let older = &config.older_transfer_fee;
+    check(
+        newer.epoch() <= epoch
+            || (newer.basis_points() == older.basis_points()
+                && newer.maximum_fee() == older.maximum_fee()),
+        crate::DexError::InvalidAccount,
+    )
+}
+
 pub fn account(account: &InterfaceAccount<TokenAccount>, vault: bool) -> Result<u64> {
     if vault {
         check(
@@ -173,4 +225,30 @@ pub fn transfer(
         crate::DexError::InvalidAccount,
     )?;
     sub(to.amount(), before_to)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bytemuck::Zeroable;
+
+    #[test]
+    fn permissionless_base_accepts_only_fixed_fees_or_a_router_reserve_mint() {
+        let mint = Address::new_from_array([7; 32]);
+        let mut config = TransferFeeConfig::zeroed();
+        config.newer_transfer_fee.epoch = 3u64.to_le_bytes();
+        assert!(validate_base_fee(&mint, &config, 2).is_ok());
+        config.newer_transfer_fee.transfer_fee_basis_points = 100u16.to_le_bytes();
+        assert!(validate_base_fee(&mint, &config, 2).is_err());
+        config.older_transfer_fee.transfer_fee_basis_points = 100u16.to_le_bytes();
+        config.newer_transfer_fee.maximum_fee = 50u64.to_le_bytes();
+        assert!(validate_base_fee(&mint, &config, 2).is_err());
+        assert!(validate_base_fee(&mint, &config, 3).is_ok());
+        let group = Address::new_from_array([8; 32]);
+        config.transfer_fee_config_authority = group;
+        assert!(validate_base_fee(&mint, &config, 3).is_err());
+        let reserve =
+            Address::find_program_address(&[b"reserve_mint", group.as_ref()], &ROUTER_PROGRAM).0;
+        assert!(validate_base_fee(&reserve, &config, 2).is_ok());
+    }
 }

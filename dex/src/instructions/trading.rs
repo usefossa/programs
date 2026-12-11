@@ -1,13 +1,13 @@
 use super::*;
 
-fn trade_gross(effective: u64, creator_bps: u16) -> math::Result<u64> {
-    let mut received = gross(effective, 125 + creator_bps, u64::MAX)?;
+fn trade_gross(effective: u64, fees: TradeFees) -> math::Result<u64> {
+    let mut received = gross(effective, fees.protocol_bps + fees.creator_bps, u64::MAX)?;
     for _ in 0..4 {
         if sub(
             received,
             add(
-                fee(received, 125, u64::MAX)?,
-                fee(received, creator_bps, u64::MAX)?,
+                fee(received, fees.protocol_bps, u64::MAX)?,
+                fee(received, fees.creator_bps, u64::MAX)?,
             )?,
         )? >= effective
         {
@@ -78,11 +78,7 @@ pub(crate) fn swap(accounts: &mut Trade, args: SwapArgs, exact_out: bool) -> Res
     let specified = args.amount;
     let limit = args.limit;
     check(specified > 0, crate::DexError::InvalidArgument)?;
-    let creator_bps = if pool_state.status == CURVE && pool_state.mode == STANDARD {
-        50
-    } else {
-        0
-    };
+    let fees = pool_state.effective_trade_fees();
     let (mut gross_in, wanted_out) = if exact_out {
         let out = mo.gross(specified)?;
         let effective = curve.input(
@@ -91,23 +87,23 @@ pub(crate) fn swap(accounts: &mut Trade, args: SwapArgs, exact_out: bool) -> Res
             a_to_b,
             out,
         )?;
-        let amount = mi.gross(trade_gross(effective, creator_bps)?)?;
+        let amount = mi.gross(trade_gross(effective, fees)?)?;
         check(amount <= limit, crate::DexError::Slippage)?;
         (amount, out)
     } else {
         (specified, 0)
     };
     let mut received = mi.net(gross_in)?;
-    let mut protocol_fee = fee(received, 125, u64::MAX)?;
-    let mut creator_fee = fee(received, creator_bps, u64::MAX)?;
+    let mut protocol_fee = fee(received, fees.protocol_bps, u64::MAX)?;
+    let mut creator_fee = fee(received, fees.creator_bps, u64::MAX)?;
     let mut effective = sub(received, add(protocol_fee, creator_fee)?)?;
     if !exact_out && pool_state.status == CURVE && !a_to_b {
         let remaining = sub(pool_state.target_b.get(), pool_state.reserve_b.get())?;
         if effective > remaining {
-            received = trade_gross(remaining, creator_bps)?;
+            received = trade_gross(remaining, fees)?;
             gross_in = mi.gross(received)?;
-            protocol_fee = fee(received, 125, u64::MAX)?;
-            creator_fee = fee(received, creator_bps, u64::MAX)?;
+            protocol_fee = fee(received, fees.protocol_bps, u64::MAX)?;
+            creator_fee = fee(received, fees.creator_bps, u64::MAX)?;
             effective = sub(received, add(protocol_fee, creator_fee)?)?;
         }
     }
@@ -200,12 +196,16 @@ mod tests {
     #[test]
     fn terminal_input_preserves_exact_net_with_both_trade_fees_and_transfer_tax() {
         for creator_bps in [0, 50] {
+            let fees = TradeFees {
+                protocol_bps: PROTOCOL_FEE_BPS,
+                creator_bps,
+            };
             for effective in [1, 2, 39, 40, 79, 80, 399, 400, 999, 10_000, 1_000_000] {
-                let received = trade_gross(effective, creator_bps).unwrap();
+                let received = trade_gross(effective, fees).unwrap();
                 assert_eq!(
                     received
-                        - fee(received, 125, u64::MAX).unwrap()
-                        - fee(received, creator_bps, u64::MAX).unwrap(),
+                        - fee(received, fees.protocol_bps, u64::MAX).unwrap()
+                        - fee(received, fees.creator_bps, u64::MAX).unwrap(),
                     effective
                 );
                 for fee_bps in [0, 100, 300, 9999] {

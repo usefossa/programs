@@ -1,7 +1,7 @@
 use crate::{
     args::{Metadata, Offer},
     helpers::require,
-    state_types::{CapacityEntry, LegacyTermsEntry as TermsEntry, OFFER_VERSION},
+    state_types::{CapacityEntry, LegacyTermsEntry as TermsEntry, MAX_ENTRIES, OFFER_VERSION},
 };
 use anchor_lang::prelude::ProgramResult;
 use anchor_lang::AnchorAccount;
@@ -15,32 +15,46 @@ pub(crate) fn register_offer(
         ctx.accounts.market.reserved[0] == 0,
         crate::RouterError::InvalidState,
     )?;
-    crate::helpers::require(
-        ctx.remaining_accounts()?.is_empty(),
-        crate::RouterError::InvalidArgument,
-    )?;
+    let remaining = ctx.remaining_accounts()?;
     let model = &ctx.accounts.model;
     let terms = &mut ctx.accounts.terms;
     let capacity = &mut ctx.accounts.capacity;
     let provider = ctx.accounts.provider.account();
     let payout = ctx.accounts.payout.account();
     offer.validate()?;
-    let slot = offer.slot;
+    let slot = offer.slot as usize;
     require(
         terms.limit.get() == model.limit.get()
             && capacity.limit.get() == model.limit.get()
             && terms.len() == capacity.len()
-            && slot as usize == terms.len()
-            && slot < terms.limit.get(),
+            && slot < terms.limit.get() as usize,
         crate::RouterError::InvalidAccount,
     )?;
+    if slot == terms.len() {
+        require(remaining.is_empty(), crate::RouterError::InvalidArgument)?;
+    } else {
+        let [council, outgoing] = remaining.as_slice() else {
+            return Err(crate::RouterError::InvalidArgument.into());
+        };
+        require(
+            council.is_signer() && council.address() == &ctx.accounts.market.council,
+            crate::RouterError::Unauthorized,
+        )?;
+        require(
+            terms.len() == MAX_ENTRIES
+                && slot < terms.len()
+                && terms[slot].provider == *outgoing.address()
+                && capacity[slot].active.get() == 0,
+            crate::RouterError::InvalidState,
+        )?;
+    }
     require(
         !terms
             .iter()
             .any(|entry| entry.provider == *provider.address()),
         crate::RouterError::Unavailable,
     )?;
-    terms.try_push(TermsEntry {
+    let entry = TermsEntry {
         provider: *provider.address(),
         payout: *payout.address(),
         checkpoint: offer.checkpoint,
@@ -58,12 +72,19 @@ pub(crate) fn register_offer(
         context_window: offer.context_window.into(),
         max_input: offer.max_input.into(),
         max_output: offer.max_output.into(),
-    })?;
-    capacity.try_push(CapacityEntry {
+    };
+    let empty = CapacityEntry {
         reserved: [0; 16],
         active: 0.into(),
         reserved2: [0; 12],
-    })?;
+    };
+    if slot == terms.len() {
+        terms.try_push(entry)?;
+        capacity.try_push(empty)?;
+    } else {
+        terms[slot] = entry;
+        capacity[slot] = empty;
+    }
     Ok(())
 }
 

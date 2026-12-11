@@ -99,6 +99,15 @@ pub struct Deposit {
 }
 
 #[derive(Accounts)]
+pub struct SyncUserVault {
+    #[account(mut, constraint = user.owner == *owner.address() @ crate::RouterError::Unauthorized)]
+    pub user: Account<User>,
+    pub owner: Signer,
+    #[account(address = user.vault @ crate::RouterError::InvalidAccount)]
+    pub vault: Account<anchor_spl::token::TokenAccount>,
+}
+
+#[derive(Accounts)]
 pub struct UpdateOffer {
     pub market: Account<Market>,
     #[account(
@@ -612,7 +621,7 @@ pub struct InitializeModelGroup {
     pub dex_global: Account<fossa_dex::state_types::Global>,
     // the treasury may sponsor rent; its view and payer hold no account-data borrows.
     #[account(mut, unsafe(dup), address = dex_global.treasury @ crate::RouterError::InvalidAccount)]
-    pub dex_treasury: SystemAccount,
+    pub dex_treasury: UncheckedAccount,
     pub system_program: Program<System>,
 }
 
@@ -701,7 +710,7 @@ pub struct RedeemReserve {
     #[account(address = market.mint @ crate::RouterError::InvalidAccount)]
     pub quote: Account<anchor_spl::mint::Mint>,
     #[account(mut, unsafe(dup), address = market.council @ crate::RouterError::InvalidAccount)]
-    pub council: SystemAccount,
+    pub council: UncheckedAccount,
     pub token: Program<Token>,
     pub t22: Program<Token2022>,
     pub system_program: Program<System>,

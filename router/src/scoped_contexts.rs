@@ -13,6 +13,22 @@ pub struct ActivateProviderLimits {
     #[account(mut, constraint = market.council == *council.address() @ crate::RouterError::Unauthorized)]
     pub market: Account<Market>,
     pub council: Signer,
+    #[account(mut, seeds = [b"provider_limit_cutover", market.address().as_ref()], bump, close = rent_payer)]
+    pub cutover: Account<ProviderLimitCutover>,
+    #[account(mut, unsafe(dup), address = cutover.rent_payer @ crate::RouterError::InvalidAccount)]
+    pub rent_payer: UncheckedAccount,
+}
+
+#[derive(Accounts)]
+pub struct PrepareProviderLimits {
+    #[account(mut, constraint = market.council == *council.address() @ crate::RouterError::Unauthorized)]
+    pub market: Account<Market>,
+    pub council: Signer,
+    #[account(mut, unsafe(dup))]
+    pub payer: Signer,
+    #[account(init, payer = payer, seeds = [b"provider_limit_cutover", market.address().as_ref()], bump)]
+    pub cutover: Account<ProviderLimitCutover>,
+    pub system_program: Program<System>,
 }
 
 #[derive(Accounts)]

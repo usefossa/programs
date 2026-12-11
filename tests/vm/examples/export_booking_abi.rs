@@ -245,11 +245,25 @@ fn emit_scoped(
             quota_window_seconds: 60,
         },
     };
+    let cutover = derive(&[b"provider_limit_cutover", market.as_ref()]).0;
+    emit(
+        "prepare_provider_limits",
+        accounts::PrepareProviderLimits {
+            market,
+            council: payer,
+            payer,
+            cutover,
+            system_program,
+        },
+        ix::PrepareProviderLimits {},
+    );
     emit(
         "activate_provider_limits",
         accounts::ActivateProviderLimits {
             market,
             council: payer,
+            cutover,
+            rent_payer: payer,
         },
         ix::ActivateProviderLimits {},
     );

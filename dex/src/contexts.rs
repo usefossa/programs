@@ -29,9 +29,9 @@ pub struct Launch {
     pub payer: Signer,
     #[account(seeds = [b"protocol"], bump)]
     pub global: Account<Global>,
-    // the system view holds no data borrow; action_fee skips a self-transfer before borrowing handles.
+    // the fee recipient holds no data borrow; action_fee skips self-transfers.
     #[account(mut, unsafe(dup), address = global.treasury @ crate::DexError::InvalidAccount)]
-    pub treasury: SystemAccount,
+    pub treasury: UncheckedAccount,
     #[account(constraint = config.enabled == 1 @ crate::DexError::Unauthorized)]
     pub config: Account<Config>,
     pub token_a: Interface<'static, anchor_spl::token_interface::TokenInterface>,
@@ -60,14 +60,12 @@ pub struct Launch {
     #[account(
         mut,
         token::mint = mint_a,
-        token::authority = payer,
         token::token_program = token_a
     )]
     pub source_a: InterfaceAccount<anchor_spl::token_interface::TokenAccount>,
     #[account(
         mut,
         token::mint = mint_b,
-        token::authority = payer,
         token::token_program = token_b
     )]
     pub source_b: InterfaceAccount<anchor_spl::token_interface::TokenAccount>,
@@ -162,6 +160,11 @@ pub struct Trade {
 }
 
 #[derive(Accounts)]
+pub struct EffectiveTradeFees {
+    pub pool: Account<Pool>,
+}
+
+#[derive(Accounts)]
 pub struct Swap {
     pub trade: Nested<Trade>,
 }
@@ -205,13 +208,13 @@ pub struct Graduate {
 
 #[derive(Accounts)]
 pub struct Liquidity {
-    // signer/system aliases hold no data borrow; action_fee skips self-transfers.
+    // signer/recipient aliases hold no data borrow; action_fee skips self-transfers.
     #[account(mut, unsafe(dup))]
     pub user: Signer,
     #[account(seeds = [b"protocol"], bump)]
     pub global: Account<Global>,
     #[account(mut, unsafe(dup), address = global.treasury @ crate::DexError::InvalidAccount)]
-    pub treasury: SystemAccount,
+    pub treasury: UncheckedAccount,
     pub system_program: Program<System>,
     #[account(mut)]
     pub pool: Account<Pool>,

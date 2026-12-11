@@ -22,7 +22,7 @@ pub(crate) fn initialize_config(
         input.rates.creator_share,
     )?;
     check(
-        input.rates.trade_bps == 125
+        input.rates.trade_bps == PROTOCOL_FEE_BPS
             && input.rates.protocol_share == 10_000
             && input.rates.creator_share == 0,
         crate::DexError::InvalidArgument,

@@ -16,6 +16,7 @@ use args::*;
 pub use contexts::*;
 pub use scoped_contexts::*;
 pub const ID: Address = anchor_lang::address!("routeppVPc5WdqJ2s4foU8QMFYVfQ3HjmucMycBED41");
+pub(crate) const MAX_CLAIM_SECONDS: i64 = 86_400;
 
 #[error_code]
 pub enum RouterError {
@@ -51,6 +52,9 @@ pub const CLAIM_SECONDS: i64 = 300;
 #[program]
 pub mod fossa_router {
     use super::*;
+    pub fn prepare_provider_limits(ctx: &mut Context<PrepareProviderLimits>) -> Result<()> {
+        instructions::scoped::prepare_provider_limits(ctx)
+    }
     pub fn activate_provider_limits(ctx: &mut Context<ActivateProviderLimits>) -> Result<()> {
         instructions::scoped::activate_provider_limits(ctx)
     }
@@ -178,6 +182,11 @@ pub mod fossa_router {
     pub fn initialize_market(ctx: &mut Context<InitializeMarket>) -> Result<()> {
         instructions::market::initialize(ctx)
     }
+    pub fn initialize_shared_market(ctx: &mut Context<InitializeMarket>) -> Result<()> {
+        instructions::market::initialize(ctx)?;
+        ctx.accounts.market.reserved[0] = 2;
+        Ok(())
+    }
     pub fn initialize_user(ctx: &mut Context<InitializeUser>) -> Result<()> {
         instructions::user::initialize(ctx)
     }
@@ -186,6 +195,9 @@ pub mod fossa_router {
     }
     pub fn deposit(ctx: &mut Context<Deposit>, amount: u64) -> Result<()> {
         instructions::user::deposit(ctx, amount)
+    }
+    pub fn sync_user_vault(ctx: &mut Context<SyncUserVault>) -> Result<()> {
+        instructions::user::sync_vault(ctx)
     }
     pub fn update_offer(ctx: &mut Context<UpdateOffer>, offer: Offer) -> Result<()> {
         instructions::provider::update_offer(ctx, &offer)

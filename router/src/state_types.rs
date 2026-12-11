@@ -26,6 +26,12 @@ pub struct Market {
 }
 
 #[account]
+pub struct ProviderLimitCutover {
+    pub rent_payer: Address,
+    pub last_claim_at: PodI64,
+}
+
+#[account]
 pub struct Model {
     pub market: Address,
     pub model_id: Address,
@@ -91,7 +97,9 @@ pub struct User {
     pub vault: Address,
     pub generation: PodU64,
     pub bump: u8,
-    pub reserved: [u8; 7],
+    pub vault_sync_ready_day: PodU16,
+    pub vault_synced_day: PodU32,
+    pub reserved: u8,
 }
 
 #[account]

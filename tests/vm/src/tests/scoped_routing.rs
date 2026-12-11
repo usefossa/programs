@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "router_safeguards.rs"]
+mod safeguards;
+
 struct ScopedFixture {
     f: FilterFixture,
     routing: Address,
@@ -13,6 +16,39 @@ struct ScopedFixture {
 
 fn pda(seeds: &[&[u8]]) -> Address {
     Address::find_program_address(seeds, &inference_router_program::ID).0
+}
+
+fn cutover_instructions(
+    market: Address,
+    council: Address,
+    payer: Address,
+) -> (
+    solana_instruction::Instruction,
+    solana_instruction::Instruction,
+) {
+    let cutover = pda(&[b"provider_limit_cutover", market.as_ref()]);
+    let prepare = instruction(
+        inference_router_program::ID,
+        accounts::PrepareProviderLimits {
+            market,
+            council,
+            payer,
+            cutover,
+            system_program: solana_sdk_ids::system_program::ID,
+        },
+        ix::PrepareProviderLimits {},
+    );
+    let finish = instruction(
+        inference_router_program::ID,
+        accounts::ActivateProviderLimits {
+            market,
+            council,
+            cutover,
+            rent_payer: payer,
+        },
+        ix::ActivateProviderLimits {},
+    );
+    (prepare, finish)
 }
 
 #[test]
@@ -36,20 +72,31 @@ fn provider_limits_cutover_rejects_old_indices_until_authenticated_and_drained()
     store_slab(&mut s.f.svm, s.terms, &header, &offers, 2);
     let reserve = s.reserve(1);
     assert!(format!("{:?}", s.send(reserve).unwrap_err().err).contains("Custom(6006)"));
-    let activation = |council| {
-        instruction(
-            inference_router_program::ID,
-            accounts::ActivateProviderLimits {
-                market: s.f.market,
-                council,
-            },
-            ix::ActivateProviderLimits {},
-        )
-    };
-    let wrong = activation(s.f.providers[0].pubkey());
-    let activate = activation(s.f.payer.pubkey());
+    let payer = s.f.payer.pubkey();
+    let (_, wrong) = cutover_instructions(s.f.market, s.f.providers[0].pubkey(), payer);
+    let (arm, activate) = cutover_instructions(s.f.market, payer, payer);
+    assert!(s.send(activate.clone()).is_err());
+    s.send(arm.clone()).unwrap();
     assert!(format!("{:?}", s.provider_send(wrong, 0).unwrap_err().err).contains("Custom(6003)"));
+    assert!(s.send(arm).is_err());
+    assert_eq!(
+        account::<state_types::Market>(&s.f.svm, s.f.market).reserved,
+        [1, 0, 0, 0, 0, 0, 0]
+    );
+    let now = s.f.svm.get_sysvar::<solana_clock::Clock>().unix_timestamp;
+    s.f.time(now + 86_400);
+    assert!(s.send(activate.clone()).is_err());
+    s.f.time(now + 86_401);
+    let cutover = activate.accounts[2].pubkey;
+    let mut wrong_refund = activate.clone();
+    wrong_refund.accounts[3].pubkey = s.f.providers[1].pubkey();
+    assert!(s.send(wrong_refund).is_err());
     s.send(activate).unwrap();
+    assert!(s
+        .f
+        .svm
+        .get_account(&cutover)
+        .is_none_or(|account| account.lamports == 0));
     let set = s.set(0, offer(0));
     s.provider_send(set, 0).unwrap();
     assert_eq!(
@@ -115,15 +162,9 @@ impl ScopedFixture {
         });
         let page = pda(&[b"provider_limit_page", f.market.as_ref(), &[0]]);
         let system_program = solana_sdk_ids::system_program::ID;
-        let activate = instruction(
-            inference_router_program::ID,
-            accounts::ActivateListRouting {
-                market: f.market,
-                council: f.payer.pubkey(),
-            },
-            ix::ActivateListRouting {},
-        );
-        send(&mut f.svm, &[activate], &f.payer, &[]).unwrap();
+        let (prepare, activate) =
+            cutover_instructions(f.market, f.payer.pubkey(), f.payer.pubkey());
+        send(&mut f.svm, &[prepare], &f.payer, &[]).unwrap();
         let init = instruction(
             inference_router_program::ID,
             accounts::InitializeProviderLimitPage {
@@ -258,14 +299,12 @@ impl ScopedFixture {
             let set = scoped.set(index, offer(index as u32));
             scoped.provider_send(set, index).unwrap();
         }
-        let activate = instruction(
-            inference_router_program::ID,
-            accounts::ActivateProviderLimits {
-                market: scoped.f.market,
-                council: scoped.f.payer.pubkey(),
-            },
-            ix::ActivateProviderLimits {},
-        );
+        let now = scoped
+            .f
+            .svm
+            .get_sysvar::<solana_clock::Clock>()
+            .unix_timestamp;
+        scoped.f.time(now + 86_401);
         scoped.send(activate).unwrap();
         scoped
     }

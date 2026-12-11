@@ -11,12 +11,28 @@ use anchor_lang::{accounts::Slab, prelude::*, AccountClose, AnchorAccount, Discr
 const GROWTH_BYTES: usize = 10_240;
 const MAX_ACCOUNT_BYTES: usize = 10 * 1024 * 1024;
 
+pub(crate) fn prepare_provider_limits(ctx: &mut Context<PrepareProviderLimits>) -> ProgramResult {
+    let market = &mut ctx.accounts.market;
+    require(market.reserved[0] <= 1, RouterError::InvalidState)?;
+    market.reserved[0] = 1;
+    let cutover = &mut ctx.accounts.cutover;
+    cutover.rent_payer = *ctx.accounts.payer.address();
+    cutover.last_claim_at = Clock::get()?
+        .unix_timestamp
+        .checked_add(crate::MAX_CLAIM_SECONDS)
+        .ok_or(RouterError::Arithmetic)?
+        .into();
+    Ok(())
+}
+
 pub(crate) fn activate_provider_limits(ctx: &mut Context<ActivateProviderLimits>) -> ProgramResult {
+    let market = &mut ctx.accounts.market;
     require(
-        ctx.accounts.market.reserved[0] == 1,
+        market.reserved[0] == 1
+            && Clock::get()?.unix_timestamp > ctx.accounts.cutover.last_claim_at.get(),
         RouterError::InvalidState,
     )?;
-    ctx.accounts.market.reserved[0] = 2;
+    market.reserved[0] = 2;
     Ok(())
 }
 
@@ -130,11 +146,9 @@ fn provider_permits(entry: &ProviderLimitEntry, now: i64, minimum: u32) -> bool 
 }
 
 pub(crate) fn activate(ctx: &mut Context<ActivateListRouting>) -> ProgramResult {
-    require(
-        ctx.accounts.market.reserved == [0; 7],
-        RouterError::InvalidState,
-    )?;
-    ctx.accounts.market.reserved[0] = 1;
+    let market = &mut ctx.accounts.market;
+    require(market.reserved == [0; 7], RouterError::InvalidState)?;
+    market.reserved[0] = 1;
     Ok(())
 }
 
@@ -863,8 +877,11 @@ pub(crate) fn select<const COMPLETE: bool>(
         .checked_add(request.max_output)
         .ok_or(RouterError::InvalidArgument)?
         .max(request.min_context);
-    let speed = u32::from(request.min_speed)
-        .max(request.max_output.div_ceil((86_400 - CLAIM_SECONDS) as u32));
+    let speed = u32::from(request.min_speed).max(
+        request
+            .max_output
+            .div_ceil((crate::MAX_CLAIM_SECONDS - CLAIM_SECONDS) as u32),
+    );
     let mut best = (u64::MAX, u32::MAX);
     let mut chosen = None;
     let mut unknown = (u64::MAX, u32::MAX);
@@ -1224,6 +1241,7 @@ pub(crate) fn reserve(
     provider_limits.active_bookings = inc(provider_limits.active_bookings.get())?.into();
     let reserve = add(reserve, bps_ceil(reserve, fee_bps))?;
     a.user.free = sub(a.user.free.get(), reserve)?.into();
+    a.user.vault_sync_ready_day = 0.into();
     if generation > 0 {
         a.user.generation = generation.into();
     }

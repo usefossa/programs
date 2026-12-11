@@ -141,13 +141,9 @@ fn pool_fixture(
 ) -> PoolFixture {
     let mint = create_mint(&mut f.svm, &f.payer, f.payer.pubkey(), 6);
     let p = pool_for_mint(f, mint, quote, config);
-    prepare_mint(
-        f,
-        &p,
-        if public_curve { 0 } else { SUPPLY * 2 },
-        p.source_a,
-        public_curve.then_some(p.authority),
-    );
+    if !public_curve {
+        prepare_mint(f, &p, SUPPLY * 2, p.source_a, None);
+    }
     p
 }
 
@@ -340,19 +336,65 @@ fn refresh(config: Address, reference_pool: Address) -> solana_instruction::Inst
     )
 }
 
-fn public_launch(f: &DexFixture, p: &PoolFixture) -> solana_instruction::Instruction {
-    instruction(
-        fossa_dex::ID,
-        accounts::InitializeCurve {
-            launch: p.launch(f),
-        },
-        ix::InitializeCurve {
-            config: args::CurveInit {
-                mode: 0,
-                tax_bps: 0,
-            },
-        },
+fn public_launch(f: &DexFixture, p: &PoolFixture) -> [solana_instruction::Instruction; 2] {
+    use anchor_spl::token_interface::spl_token_2022::instruction as token;
+    let handoff = token::set_authority(
+        &p.token_a,
+        &p.mint,
+        Some(&p.authority),
+        token::AuthorityType::MintTokens,
+        &f.payer.pubkey(),
+        &[],
     )
+    .unwrap();
+    [
+        handoff,
+        instruction(
+            fossa_dex::ID,
+            accounts::InitializeCurve {
+                launch: p.launch(f),
+            },
+            ix::InitializeCurve {
+                config: args::CurveInit {
+                    mode: 0,
+                    tax_bps: 0,
+                },
+            },
+        ),
+    ]
+}
+
+fn assert_fee_compatibility(f: &mut DexFixture, address: Address, creator_bps: u16) {
+    let pool: state_types::Pool = account(&f.svm, address);
+    assert_eq!(
+        (
+            pool.trade_bps.get(),
+            pool.protocol_share.get(),
+            pool.creator_share.get()
+        ),
+        (125, 10_000, 0)
+    );
+    assert!(pool
+        .reserved
+        .iter()
+        .chain(&pool.reserved2)
+        .chain(&pool.padding)
+        .chain(&pool.padding2)
+        .all(|&byte| byte == 0));
+    let before = f.svm.get_account(&address).unwrap();
+    assert_eq!(before.data.len(), 510);
+    let read = instruction(
+        fossa_dex::ID,
+        accounts::EffectiveTradeFees { pool: address },
+        ix::EffectiveTradeFees {},
+    );
+    let result = send(&mut f.svm, &[read], &f.payer, &[]).unwrap();
+    assert_eq!(result.return_data.program_id, fossa_dex::ID);
+    assert_eq!(
+        result.return_data.data,
+        [125u16.to_le_bytes(), creator_bps.to_le_bytes()].concat()
+    );
+    assert_eq!(f.svm.get_account(&address).unwrap(), before);
 }
 
 #[test]
@@ -532,7 +574,7 @@ fn council_only_quote_configuration_cannot_enable_public_launches() {
     let create_curve = public_launch(&f, &public_curve);
     assert!(send(
         &mut f.svm,
-        &[create_curve],
+        &create_curve,
         &f.payer,
         &[&public_curve.user_lp]
     )
@@ -546,6 +588,19 @@ fn direct_pool_fees_full_withdrawal_reseed_and_pair_identity() {
     let (quote, config) = (f.quote, f.config);
     let p = pool_fixture(&mut f, quote, config, false);
     mint_to(&mut f.svm, &f.payer, f.quote, p.source_b, 20_000_000);
+    let deposit = anchor_spl::token_interface::spl_token_2022::instruction::transfer_checked(
+        &p.token_a,
+        &p.source_a,
+        &p.mint,
+        &p.vault_a,
+        &f.payer.pubkey(),
+        &[],
+        7,
+        6,
+    )
+    .unwrap();
+    send(&mut f.svm, &[deposit], &f.payer, &[]).unwrap();
+    mint_to(&mut f.svm, &f.payer, f.quote, p.vault_b, 11);
     let create = instruction(
         fossa_dex::ID,
         accounts::InitializePool {
@@ -582,6 +637,10 @@ fn direct_pool_fees_full_withdrawal_reseed_and_pair_identity() {
     assert_eq!(pair_address(p.mint, p.quote), pair_address(p.quote, p.mint));
     let state: state_types::Pool = account(&f.svm, p.pool);
     assert_eq!(state.locked_lp.get(), 0);
+    assert_eq!(
+        (state.reserve_a.get(), state.reserve_b.get()),
+        (4_000_000, 9_000_000)
+    );
     let remove = instruction(
         fossa_dex::ID,
         accounts::RemoveLiquidity {
@@ -599,6 +658,13 @@ fn direct_pool_fees_full_withdrawal_reseed_and_pair_identity() {
     let state: state_types::Pool = account(&f.svm, p.pool);
     assert_eq!((state.reserve_a.get(), state.reserve_b.get()), (0, 0));
     assert_eq!(token_account(&f.svm, p.user_lp.pubkey()).amount, 0);
+    assert_eq!(
+        (
+            token_account(&f.svm, p.vault_a).amount,
+            token_account(&f.svm, p.vault_b).amount
+        ),
+        (7, 11)
+    );
     let reseed = instruction(
         fossa_dex::ID,
         accounts::AddLiquidity {
@@ -751,7 +817,7 @@ fn oracle_requires_graduation_history_and_resists_refresh_spam_and_atomic_spot()
     let start: state_types::Config = account(&f.svm, quote_config);
     let p = pool_fixture(&mut f, reference.mint, quote_config, true);
     let create = public_launch(&f, &p);
-    assert!(send(&mut f.svm, &[create.clone()], &f.payer, &[&p.user_lp]).is_err());
+    assert!(send(&mut f.svm, &create, &f.payer, &[&p.user_lp]).is_err());
     for _ in 0..3 {
         advance(&mut f.svm, 500);
         let _ = send(
@@ -781,15 +847,8 @@ fn oracle_requires_graduation_history_and_resists_refresh_spam_and_atomic_spot()
     assert_eq!(quoted.quote_price_timestamp.get(), now(&f.svm));
     let bad_mint = create_mint(&mut f.svm, &f.payer, f.payer.pubkey(), 9);
     let bad_decimals = pool_for_mint(&mut f, bad_mint, reference.mint, quote_config);
-    prepare_mint(
-        &mut f,
-        &bad_decimals,
-        0,
-        bad_decimals.source_a,
-        Some(bad_decimals.authority),
-    );
     let rejected = public_launch(&f, &bad_decimals);
-    assert!(send(&mut f.svm, &[rejected], &f.payer, &[&bad_decimals.user_lp]).is_err());
+    assert!(send(&mut f.svm, &rejected, &f.payer, &[&bad_decimals.user_lp]).is_err());
     assert!(f.svm.get_account(&bad_decimals.pool).is_none());
     let mut unauthorized_pair = p.launch(&f);
     unauthorized_pair.mint_a = f.quote;
@@ -817,12 +876,13 @@ fn oracle_requires_graduation_history_and_resists_refresh_spam_and_atomic_spot()
     );
     assert!(send(&mut f.svm, &[reversed], &f.payer, &[&p.user_lp]).is_err());
     let treasury_before = f.svm.get_balance(&f.treasury).unwrap();
-    send(&mut f.svm, &[create], &f.payer, &[&p.user_lp]).unwrap();
+    send(&mut f.svm, &create, &f.payer, &[&p.user_lp]).unwrap();
     assert_eq!(
         f.svm.get_balance(&f.treasury).unwrap() - treasury_before,
         ACTION_FEE
     );
     let launched: state_types::Pool = account(&f.svm, p.pool);
+    assert_fee_compatibility(&mut f, p.pool, 50);
     assert_eq!(
         launched.target_b.get(),
         (u128::from(fossa_dex::PUBLIC_RAISE_USDC_ATOMS) * expected).div_ceil(1u128 << 32) as u64
@@ -854,6 +914,7 @@ fn oracle_requires_graduation_history_and_resists_refresh_spam_and_atomic_spot()
     graduate(&mut f, &p);
     let graduated: state_types::Pool = account(&f.svm, p.pool);
     assert_eq!(graduated.reserve_b, terminal.target_b);
+    assert_fee_compatibility(&mut f, p.pool, 0);
     assert!(graduated.reserve_a <= terminal.reserve_a);
     let quote = u128::from(terminal.reserve_b.get() + terminal.virtual_b.get());
     let before_price = u128::from(terminal.reserve_b.get())
@@ -865,7 +926,7 @@ fn oracle_requires_graduation_history_and_resists_refresh_spam_and_atomic_spot()
     f.svm.airdrop(&f.payer.pubkey(), 1_000_000_000).unwrap();
     let public = pool_fixture(&mut f, reference.mint, quote_config, true);
     let create = public_launch(&f, &public);
-    send(&mut f.svm, &[create], &f.payer, &[&public.user_lp]).unwrap();
+    send(&mut f.svm, &create, &f.payer, &[&public.user_lp]).unwrap();
     assert_ne!(
         account::<state_types::Pool>(&f.svm, public.pool).creator,
         original_council.pubkey()
@@ -873,7 +934,7 @@ fn oracle_requires_graduation_history_and_resists_refresh_spam_and_atomic_spot()
     advance(&mut f.svm, 3_601);
     let stale = pool_fixture(&mut f, reference.mint, quote_config, true);
     let create = public_launch(&f, &stale);
-    assert!(send(&mut f.svm, &[create], &f.payer, &[&stale.user_lp]).is_err());
+    assert!(send(&mut f.svm, &create, &f.payer, &[&stale.user_lp]).is_err());
     send(
         &mut f.svm,
         &[refresh(quote_config, reference.pool)],
@@ -899,6 +960,117 @@ fn oracle_requires_graduation_history_and_resists_refresh_spam_and_atomic_spot()
             .quote_per_usdc_x32
             .get()
             > 0
+    );
+}
+
+#[test]
+fn staged_public_launch_requires_mint_signature_and_uses_current_recipients() {
+    use anchor_lang::solana_program::system_instruction;
+    use anchor_spl::token_interface::spl_token_2022 as token;
+
+    let mut f = setup_dex();
+    advance(&mut f.svm, 10_000);
+    let reference = model_curve(&mut f);
+    graduate(&mut f, &reference);
+    let config = approve_quote(&mut f, &reference);
+    advance(&mut f.svm, 1_800);
+    send(
+        &mut f.svm,
+        &[refresh(config, reference.pool)],
+        &f.payer,
+        &[],
+    )
+    .unwrap();
+
+    let mint = Keypair::new();
+    let token_program = anchor_spl::token::ID;
+    let mint_space =
+        token::extension::ExtensionType::try_calculate_account_len::<token::state::Mint>(&[])
+            .unwrap();
+    let mint_create = system_instruction::create_account(
+        &f.payer.pubkey(),
+        &mint.pubkey(),
+        f.svm.minimum_balance_for_rent_exemption(mint_space),
+        mint_space as u64,
+        &token_program,
+    );
+    let mint_init = token::instruction::initialize_mint2(
+        &token_program,
+        &mint.pubkey(),
+        &f.payer.pubkey(),
+        None,
+        6,
+    )
+    .unwrap();
+    send(&mut f.svm, &[mint_create, mint_init], &f.payer, &[&mint]).unwrap();
+    let p = pool_for_mint(&mut f, mint.pubkey(), reference.mint, config);
+    let new_treasury = Keypair::new().pubkey();
+    let new_distributor = Keypair::new().pubkey();
+    let mut treasury = f.svm.get_account(&f.treasury).unwrap();
+    treasury.owner = fossa_dex::ID;
+    let before = treasury.lamports;
+    f.svm.set_account(new_treasury, treasury).unwrap();
+    let rotate = instruction(
+        fossa_dex::ID,
+        accounts::UpdateGlobal {
+            global: f.global,
+            council: f.payer.pubkey(),
+            new_council: f.payer.pubkey(),
+        },
+        ix::UpdateGlobal {
+            config: args::GlobalConfig {
+                treasury: new_treasury,
+                distributor: new_distributor,
+                usdc_mint: f.quote,
+            },
+        },
+    );
+    send(&mut f.svm, &[rotate], &f.payer, &[]).unwrap();
+    f.treasury = new_treasury;
+    let preload = token::instruction::transfer_checked(
+        &p.token_b,
+        &p.source_b,
+        &p.quote,
+        &p.vault_b,
+        &f.payer.pubkey(),
+        &[],
+        9,
+        6,
+    )
+    .unwrap();
+    send(&mut f.svm, &[preload], &f.payer, &[]).unwrap();
+    let [handoff, mut create] = public_launch(&f, &p);
+    send(&mut f.svm, &[handoff], &f.payer, &[]).unwrap();
+    assert!(send(
+        &mut f.svm,
+        std::slice::from_ref(&create),
+        &f.payer,
+        &[&p.user_lp]
+    )
+    .is_err());
+    assert!(f.svm.get_account(&p.pool).is_none());
+    create
+        .accounts
+        .iter_mut()
+        .find(|key| key.pubkey == p.mint)
+        .unwrap()
+        .is_signer = true;
+    send(&mut f.svm, &[create], &f.payer, &[&p.user_lp, &mint]).unwrap();
+    let pool: state_types::Pool = account(&f.svm, p.pool);
+    assert_eq!(
+        (
+            pool.reserve_b.get(),
+            token_account(&f.svm, p.vault_b).amount
+        ),
+        (0, 9)
+    );
+    assert_eq!(
+        (pool.treasury, pool.distributor),
+        (new_treasury, new_distributor)
+    );
+    assert_eq!(
+        f.svm.get_balance(&new_treasury).unwrap() - before,
+        ACTION_FEE
     );
 }
 
@@ -975,7 +1147,7 @@ fn clipped_public_buy_preserves_remainder_with_transfer_tax_and_separate_fee_rou
     .unwrap();
     let public = pool_fixture(&mut f, mint, config, true);
     let create = public_launch(&f, &public);
-    send(&mut f.svm, &[create], &f.payer, &[&public.user_lp]).unwrap();
+    send(&mut f.svm, &create, &f.payer, &[&public.user_lp]).unwrap();
     let oversized = public.swap(&f, u64::MAX, 1, false);
     assert!(send(&mut f.svm, &[oversized], &f.payer, &[]).is_err());
     let first_buy = public.swap(&f, 600_000_000_000_000, u64::MAX, true);
