@@ -8,6 +8,12 @@ pub struct Rates {
 }
 
 #[derive(Clone, Copy, IdlType, AnchorDeserialize, AnchorSerialize)]
+pub struct TradeFees {
+    pub protocol_bps: u16,
+    pub creator_bps: u16,
+}
+
+#[derive(Clone, Copy, IdlType, AnchorDeserialize, AnchorSerialize)]
 pub struct ConfigInit {
     pub treasury: Address,
     pub rates: Rates,

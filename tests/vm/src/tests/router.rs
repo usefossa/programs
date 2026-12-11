@@ -206,7 +206,7 @@ fn uninitialized_token(svm: &mut LiteSVM) -> Address {
     address
 }
 
-fn setup_group(tax_bps: u16) -> GroupFixture {
+fn setup_group(tax_bps: u16, sponsor: Option<(&Keypair, Address)>) -> GroupFixture {
     use anchor_spl::token_interface::spl_token_2022::{
         extension::{
             transfer_fee::TransferFeeAmount, BaseStateWithExtensions, PodStateWithExtensions,
@@ -258,13 +258,23 @@ fn setup_group(tax_bps: u16) -> GroupFixture {
     let quote_source = create_token_account(&mut f.svm, &f.payer, f.quote, f.payer.pubkey());
     let quote_vault = create_token_account(&mut f.svm, &f.payer, f.quote, authority);
     let user_lp = Keypair::new();
+    let payer = sponsor.map_or(&f.payer, |(payer, _)| payer);
+    if let Some((_, council_program)) = sponsor {
+        f.svm.airdrop(&payer.pubkey(), 1_000_000_000).unwrap();
+        let mut governance = f.svm.get_account(&f.payer.pubkey()).unwrap();
+        governance.owner = council_program;
+        governance.data = vec![7; 32];
+        f.svm.set_account(f.payer.pubkey(), governance).unwrap();
+    }
+    let council_before = f.svm.get_balance(&f.payer.pubkey()).unwrap();
+    let payer_before = f.svm.get_balance(&payer.pubkey()).unwrap();
     let before = f.svm.get_balance(&f.treasury).unwrap();
     let create = instruction(
         inference_router_program::ID,
         accounts::InitializeModelGroup {
             market,
             council: f.payer.pubkey(),
-            payer: f.payer.pubkey(),
+            payer: payer.pubkey(),
             group,
             mint,
             backing: backing.pubkey(),
@@ -298,7 +308,18 @@ fn setup_group(tax_bps: u16) -> GroupFixture {
             },
         },
     );
-    send(&mut f.svm, &[create], &f.payer, &[&backing, &user_lp]).unwrap();
+    let mut signers = vec![&backing, &user_lp];
+    if sponsor.is_some() {
+        signers.push(&f.payer);
+    }
+    send(&mut f.svm, &[create], payer, &signers).unwrap();
+    if sponsor.is_some() {
+        assert_eq!(
+            f.svm.get_balance(&f.payer.pubkey()).unwrap(),
+            council_before
+        );
+        assert!(payer_before - f.svm.get_balance(&payer.pubkey()).unwrap() > 25_000_000);
+    }
     assert_eq!(f.svm.get_balance(&f.treasury).unwrap() - before, 25_000_000);
     assert_eq!(token_account(&f.svm, base_vault).amount, 90_000_000_000_000);
     assert_eq!(
@@ -380,7 +401,7 @@ fn group_activation_metadata_authority_and_redemption_fee_are_atomic() {
         backing,
         council_tokens,
         trade,
-    } = setup_group(0);
+    } = setup_group(0, None);
     mint_to(&mut f.svm, &f.payer, f.quote, trade.user_b, 100_000_000_000);
     let buy = instruction(
         fossa_dex::ID,
@@ -531,7 +552,7 @@ fn two_models_share_group_backing_and_claim_retains_assignment_snapshot() {
         group,
         backing,
         ..
-    } = setup_group(100);
+    } = setup_group(100, None);
     let provider = f.payer.pubkey();
     let profile = Address::find_program_address(
         &[b"provider", market.as_ref(), provider.as_ref()],

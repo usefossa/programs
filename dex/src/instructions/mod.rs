@@ -1,6 +1,6 @@
 use super::*;
 use crate::args::{
-    CollectArgs, ConfigInit, CurveInit, GlobalConfig, LiquidityArgs, PoolInit, SwapArgs,
+    CollectArgs, ConfigInit, CurveInit, GlobalConfig, LiquidityArgs, PoolInit, SwapArgs, TradeFees,
 };
 use crate::state_types::Pool;
 
@@ -9,6 +9,8 @@ const MODEL_MINIMUM_BASE_ATOMS: u64 =
     (MODEL_CURVE_SUPPLY_ATOMS as u128 * (MODEL_VIRTUAL_USDC_ATOMS - MODEL_RAISE_USDC_ATOMS) as u128
         / (MODEL_VIRTUAL_USDC_ATOMS + MODEL_RAISE_USDC_ATOMS) as u128) as u64;
 const STANDARD: u8 = 0;
+const PROTOCOL_FEE_BPS: u16 = 125;
+const STANDARD_CREATOR_FEE_BPS: u16 = 50;
 const REWARD: u8 = 1;
 const COMMUNITY: u8 = 2;
 pub(crate) const MODEL: u8 = 3;
@@ -32,7 +34,7 @@ pub(crate) use trading::swap;
 
 fn action_fee(
     payer: &mut Signer,
-    treasury: &mut SystemAccount,
+    treasury: &mut UncheckedAccount,
     system: &Program<System>,
 ) -> Result<()> {
     if payer.address() == treasury.address() {
@@ -78,6 +80,19 @@ fn validate_terminal(curve: Curve, a: u64, b: u64, target: u64, minimum: u64) ->
             && u128::from(matched) * u128::from(target) >= u128::from(MINIMUM_LIQUIDITY + 1).pow(2),
         crate::DexError::InvalidArgument,
     )
+}
+
+impl Pool {
+    pub fn effective_trade_fees(&self) -> TradeFees {
+        TradeFees {
+            protocol_bps: PROTOCOL_FEE_BPS,
+            creator_bps: if self.status == CURVE && self.mode == STANDARD {
+                STANDARD_CREATOR_FEE_BPS
+            } else {
+                0
+            },
+        }
+    }
 }
 
 fn pool_curve(pool: &Pool) -> Curve {

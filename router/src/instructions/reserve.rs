@@ -237,12 +237,19 @@ pub(crate) fn initialize_group(
         AuthorityType::MintTokens,
         None,
     )?;
+    let council_funds_launch = accounts.council.owner() == &anchor_lang::system_program::ID
+        && accounts.council.data_len() == 0;
     let council = accounts.council.try_to_cpi_handle_mut()?;
+    let payer = if council_funds_launch {
+        council
+    } else {
+        accounts.payer.try_to_cpi_handle_mut()?
+    };
     fossa_dex::cpi::initialize_model_curve(CpiContext::new(
         accounts.dex.address(),
         fossa_dex::cpi::accounts::InitializeModelCurve {
             launch: fossa_dex::__cpi_accounts_launch::Launch {
-                payer: council,
+                payer,
                 global: accounts.dex_global.to_cpi_handle(),
                 treasury: accounts.dex_treasury.try_to_cpi_handle_mut()?,
                 config: accounts.curve_config.to_cpi_handle(),

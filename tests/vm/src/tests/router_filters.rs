@@ -898,3 +898,40 @@ impl FilterFixture {
         }
     }
 }
+
+#[test]
+fn vault_sync_waits_for_claims_and_refunds_expired_reservations_once() {
+    let mut f = FilterFixture::new();
+    let day = 86_400;
+    f.time(10 * day);
+    let sync = instruction(
+        inference_router_program::ID,
+        accounts::SyncUserVault {
+            user: f.user,
+            owner: f.payer.pubkey(),
+            vault: f.vault,
+        },
+        ix::SyncUserVault {},
+    );
+    let initial = f.free();
+    mint_to(&mut f.svm, &f.payer, f.mint, f.vault, 73);
+    send(&mut f.svm, &[sync.clone()], &f.payer, &[]).unwrap();
+    f.reserve_next(1);
+    let reserved = f.booked().reserve.get();
+    assert_eq!(f.free(), initial - reserved);
+    f.time(11 * day);
+    send(&mut f.svm, &[sync.clone()], &f.payer, &[]).unwrap();
+    assert_eq!(f.free(), initial - reserved);
+    f.time(13 * day - 1);
+    assert!(send(&mut f.svm, &[sync.clone()], &f.payer, &[]).is_err());
+    f.time(13 * day);
+    send(&mut f.svm, &[sync], &f.payer, &[]).unwrap();
+    assert_eq!(f.free(), initial + 73);
+    let release = f.release(0, 1);
+    send(&mut f.svm, &[release], &f.payer, &[&f.providers[0]]).unwrap();
+    assert_eq!(f.free(), initial + 73);
+    f.reserve_next(2);
+    let release = f.release(0, 2);
+    send(&mut f.svm, &[release], &f.payer, &[&f.providers[0]]).unwrap();
+    assert_eq!(f.free(), initial + 73);
+}

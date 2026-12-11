@@ -1,8 +1,9 @@
 use super::*;
+use anchor_spl::token_interface::TokenInterfaceAccountExtensions;
 
 #[derive(Clone, Copy)]
 enum LaunchParameters {
-    Pool(PoolInit),
+    Pool { input: PoolInit, council: bool },
     Curve(CurveInit),
     Model,
 }
@@ -46,7 +47,7 @@ pub(crate) fn initialize_pool(ctx: &mut Context<InitializePool>, input: PoolInit
     initialize(
         launch,
         ctx.bumps.launch.authority,
-        LaunchParameters::Pool(input),
+        LaunchParameters::Pool { input, council },
     )
 }
 
@@ -63,7 +64,7 @@ pub(crate) fn initialize_model_curve(accounts: &mut Launch, authority_bump: u8) 
 }
 
 fn initialize(accounts: &mut Launch, bump: u8, parameters: LaunchParameters) -> Result<()> {
-    let curve = !matches!(parameters, LaunchParameters::Pool(_));
+    let curve = !matches!(parameters, LaunchParameters::Pool { .. });
     let existing = matches!(parameters, LaunchParameters::Model);
     let Launch {
         payer,
@@ -101,7 +102,7 @@ fn initialize(accounts: &mut Launch, bump: u8, parameters: LaunchParameters) -> 
     let mode = match parameters {
         LaunchParameters::Model => MODEL,
         LaunchParameters::Curve(input) => input.mode,
-        LaunchParameters::Pool(_) => STANDARD,
+        LaunchParameters::Pool { .. } => STANDARD,
     };
     let tax_bps = match parameters {
         LaunchParameters::Curve(input) => input.tax_bps,
@@ -131,10 +132,6 @@ fn initialize(accounts: &mut Launch, bump: u8, parameters: LaunchParameters) -> 
     let preset = match parameters {
         LaunchParameters::Model => {
             check(
-                payer.address() == &global.council,
-                crate::DexError::Unauthorized,
-            )?;
-            check(
                 source_a.amount() == MODEL_TREASURY_ATOMS,
                 crate::DexError::InvalidAccount,
             )?;
@@ -161,18 +158,25 @@ fn initialize(accounts: &mut Launch, bump: u8, parameters: LaunchParameters) -> 
             let target = oracle::target(config, PUBLIC_RAISE_USDC_ATOMS, now)?;
             Some((public_curve(target)?, target, PUBLIC_LIQUIDITY_ATOMS))
         }
-        LaunchParameters::Pool(_) => None,
+        LaunchParameters::Pool { .. } => None,
     };
-    // both model allocations are minted directly, avoiding taxable bootstrap transfers.
-    let initial_vault_a = if existing {
-        MODEL_CURVE_SUPPLY_ATOMS
+    let creator = if existing {
+        global.council
     } else {
-        0
+        *payer.address()
     };
     check(
-        token::account(vault_a, true)? == initial_vault_a && token::account(vault_b, true)? == 0,
-        crate::DexError::InvalidAccount,
+        source_a.owner() == &creator && source_b.owner() == &creator,
+        crate::DexError::Unauthorized,
     )?;
+    let initial_vault_a = token::account(vault_a, true)?;
+    token::account(vault_b, true)?;
+    if existing {
+        check(
+            initial_vault_a == MODEL_CURVE_SUPPLY_ATOMS,
+            crate::DexError::InvalidAccount,
+        )?;
+    }
     token::account(source_a, false)?;
     token::account(source_b, false)?;
     let bump_ref = [bump];
@@ -193,6 +197,7 @@ fn initialize(accounts: &mut Launch, bump: u8, parameters: LaunchParameters) -> 
                 tax_bps,
                 mode == REWARD || mode == COMMUNITY,
             )?;
+            token::authorize_curve_creator(mint_a, payer.address(), authority.address())?;
             let supply = PUBLIC_SUPPLY_ATOMS;
             anchor_spl::token_interface::mint_to(
                 CpiContext::new_with_signer(
@@ -218,7 +223,10 @@ fn initialize(accounts: &mut Launch, bump: u8, parameters: LaunchParameters) -> 
                 anchor_spl::token_interface::spl_token_2022::instruction::AuthorityType::MintTokens,
                 None,
             )?;
-            check(vault_a.amount() == supply, crate::DexError::InvalidAccount)?;
+            check(
+                sub(vault_a.amount(), initial_vault_a)? == supply,
+                crate::DexError::InvalidAccount,
+            )?;
         }
         (
             preset.initial,
@@ -230,9 +238,16 @@ fn initialize(accounts: &mut Launch, bump: u8, parameters: LaunchParameters) -> 
             0,
         )
     } else {
-        let LaunchParameters::Pool(input) = parameters else {
+        let LaunchParameters::Pool { input, council } = parameters else {
             unreachable!()
         };
+        if !council && mint_a_state.has_transfer_fee {
+            token::validate_base_fee(
+                mint_a.address(),
+                mint_a.get_extension::<anchor_spl::extensions::TransferFeeConfig>()?,
+                epoch,
+            )?;
+        }
         let x = token::transfer(
             source_a,
             mint_a,
@@ -271,8 +286,8 @@ fn initialize(accounts: &mut Launch, bump: u8, parameters: LaunchParameters) -> 
         (x, y, 0, 0, 0, 0, 0)
     };
     pool.config = *config.address();
-    pool.creator = *payer.address();
-    pool.treasury = config.treasury;
+    pool.creator = creator;
+    pool.treasury = global.treasury;
     pool.mint_a = *mint_a.address();
     pool.mint_b = *mint_b.address();
     pool.vault_a = *vault_a.address();
@@ -285,14 +300,14 @@ fn initialize(accounts: &mut Launch, bump: u8, parameters: LaunchParameters) -> 
     pool.target_b = target_b.into();
     pool.minimum_a = minimum_a.into();
     pool.locked_lp = locked_lp.into();
-    pool.trade_bps = trade_bps.into();
-    pool.protocol_share = protocol_share.into();
-    pool.creator_share = creator_share.into();
     pool.bump = bump;
     pool.status = if curve { CURVE } else { AMM };
     pool.mode = mode;
+    pool.trade_bps = trade_bps.into();
+    pool.protocol_share = protocol_share.into();
+    pool.creator_share = creator_share.into();
     pool.tax_bps = tax_bps.into();
-    pool.distributor = config.distributor;
+    pool.distributor = global.distributor;
     pool.initial_base = reserve_a.into();
     pool.price_timestamp = now.into();
     action_fee(payer, treasury, system_program)

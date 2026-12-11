@@ -81,6 +81,13 @@ pub mod fossa_dex {
         )?;
         instructions::initialize_model_curve(&mut ctx.accounts.launch, ctx.bumps.launch.authority)
     }
+    pub fn effective_trade_fees(ctx: &mut Context<EffectiveTradeFees>) -> Result<TradeFees> {
+        check(
+            ctx.remaining_accounts()?.is_empty(),
+            crate::DexError::InvalidArgument,
+        )?;
+        Ok(ctx.accounts.pool.effective_trade_fees())
+    }
     pub fn swap(ctx: &mut Context<Swap>, args: SwapArgs) -> Result<()> {
         check(
             ctx.remaining_accounts()?.is_empty(),

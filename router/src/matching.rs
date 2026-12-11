@@ -57,8 +57,11 @@ pub(crate) fn select(
         crate::RouterError::Unavailable,
     )?;
     // ceil(output / speed) must fit the claim window; compute required speed once.
-    let min_speed = u32::from(request.min_speed)
-        .max(request.max_output.div_ceil((86_400 - CLAIM_SECONDS) as u32));
+    let min_speed = u32::from(request.min_speed).max(
+        request
+            .max_output
+            .div_ceil((crate::MAX_CLAIM_SECONDS - CLAIM_SECONDS) as u32),
+    );
     let cache_member = request.estimated_cached > 0
         && listed_providers
             .binary_search(&request.cache_provider)
