@@ -20,9 +20,11 @@ export function validateElf(artifact: Buffer) {
   const invalid = () => { throw Error("Program artifact must be a complete ELF64 little-endian SBF binary."); };
   try {
     const header = ELF_HEADER_CODEC.decode(artifact);
+    // sbpf v3 uses the standard ELF machine identifier for BPF.
+    const machine = header.flags === 3 ? 247 : 263;
     if (!Buffer.from(header.ident.magic).equals(Buffer.from([127, 69, 76, 70]))
       || header.ident.class !== 2 || header.ident.endianness !== 1 || header.ident.version !== 1
-      || header.type !== 3 || header.machine !== 263 || header.version !== 1
+      || header.type !== 3 || header.machine !== machine || header.version !== 1
       || header.headerSize !== ELF_HEADER_CODEC.fixedSize) invalid();
     const range = (offset: bigint, size: bigint) => {
       if (offset > BigInt(artifact.length) || size > BigInt(artifact.length) - offset) invalid();
